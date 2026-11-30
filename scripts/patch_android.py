@@ -65,7 +65,7 @@ def install_kotlin(root: pathlib.Path) -> bool:
         print("Kotlin folder not found: " + str(kotlin), file=sys.stderr)
         return False
     for name in ("MainActivity.kt", "MicService.kt"):
-        source = root / "scripts/android" / name
+        source = root / "scripts/native" / name
         (kotlin / name).write_text(source.read_text())
     print("MainActivity.kt and MicService.kt installed.")
     return True
