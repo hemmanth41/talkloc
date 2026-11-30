@@ -81,7 +81,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 ),
                 const SizedBox(width: 10),
                 const Text(
-                  'TalkLoc',
+                  'PinTalk',
                   style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.w700,

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter/services.dart';
@@ -35,6 +36,7 @@ class TalkScreen extends StatefulWidget {
 }
 
 class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
+  static const MethodChannel _native = MethodChannel('pintalk/native');
   late Room _room;
   EventsListener<RoomEvent>? _events;
   StreamSubscription<Position>? _posSub;
@@ -51,6 +53,10 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   bool _talking = false;
   bool _mapReady = false;
   bool _fitDone = false;
+  bool _follow = true;
+  bool _micService = false;
+  String _brand = '';
+  String? _lastFitError;
   bool _sharingLocation = false;
   bool _leaving = false;
   bool _connecting = false;
@@ -72,6 +78,10 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _wireRoom();
+    _native.setMethodCallHandler((call) async {
+      if (call.method == 'toggleTalk') await _talk(!_talking);
+      return null;
+    });
     _tick = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
     _watchdog = Timer.periodic(const Duration(seconds: 10), (_) => _watch());
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
@@ -88,6 +98,8 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     _events?.dispose();
     _room.removeListener(_refresh);
     _disposeRoom(_room);
+    _native.setMethodCallHandler(null);
+    _native.invokeMethod<void>('stopMic').catchError((Object _) {});
     super.dispose();
   }
 
@@ -98,6 +110,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _sendFix();
       _watch();
+      _autoFit();
     }
   }
 
@@ -135,11 +148,27 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       await Permission.microphone.request();
     }
     await _connect();
+    await _startMic();
     if (locationOk) {
       await _startLocation();
     } else {
       _status = 'Connected. Location sharing is off.';
       _refresh();
+    }
+  }
+
+  /// Starts the microphone service so you can talk with the screen off.
+  Future<void> _startMic() async {
+    try {
+      _brand =
+          ((await _native.invokeMethod<String>('manufacturer')) ?? '').toLowerCase();
+    } catch (_) {}
+    try {
+      await _native.invokeMethod<void>('startMic');
+      _micService = true;
+      _note('Lock-screen talk is on');
+    } catch (e) {
+      _note('Lock-screen talk could not start: $e');
     }
   }
 
@@ -152,9 +181,10 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       builder: (ctx) => AlertDialog(
         title: const Text('Use your location to find your person'),
         content: const Text(
-          'TalkLoc collects your location even when the app is closed or '
+          'PinTalk collects your location even when the app is closed or '
           'not in use, so the person in this room can see where you are '
-          'while you talk.\n\n'
+          'while you talk. A notification with a Talk button stays on so you can '
+          'speak with the screen off.\n\n'
           'Only people in this room see it. Sharing stops when you leave. '
           'It is not used for ads.',
         ),
@@ -201,7 +231,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       builder: (ctx) => AlertDialog(
         title: const Text('Keep sharing when your screen is off'),
         content: const Text(
-          'Next, your phone will ask if TalkLoc may run in the background. '
+          'Next, your phone will ask if PinTalk may run in the background. '
           'Choose Allow. Without it, many phones stop sharing your location '
           'a few minutes after the screen turns off.',
         ),
@@ -223,6 +253,80 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
         await Permission.ignoreBatteryOptimizations.request();
       } catch (_) {}
     }
+    try {
+      _brand = _brand.isNotEmpty
+          ? _brand
+          : ((await _native.invokeMethod<String>('manufacturer')) ?? '')
+              .toLowerCase();
+    } catch (_) {}
+    if (go == true && _brand.isNotEmpty && _brand != 'google') {
+      await _showBatteryGuide();
+    }
+  }
+
+  String _brandName() {
+    if (_brand.isEmpty) return 'your phone';
+    return _brand[0].toUpperCase() + _brand.substring(1);
+  }
+
+  String _batterySteps() {
+    bool has(List<String> names) => names.any(_brand.contains);
+    if (has(['huawei', 'honor'])) {
+      return '1. Open Settings > Apps > App launch.\n'
+          '2. Find PinTalk and switch OFF "Manage automatically".\n'
+          '3. In the box, turn ON Auto-launch, Secondary launch and Run in background.';
+    }
+    if (has(['xiaomi', 'redmi', 'poco'])) {
+      return '1. Open App settings below, then Battery saver > No restrictions.\n'
+          '2. Turn ON Autostart for PinTalk (Settings > Apps > Permissions > Autostart).\n'
+          '3. In the recent-apps screen, lock PinTalk (pull the card down or tap the lock).';
+    }
+    if (has(['oppo', 'realme', 'oneplus'])) {
+      return '1. Open App settings below, then Battery usage > Allow background activity.\n'
+          '2. Turn ON Auto-launch for PinTalk.\n'
+          '3. Settings > Battery > turn OFF "Optimize battery use" for PinTalk if you see it.';
+    }
+    if (has(['vivo', 'iqoo'])) {
+      return '1. Settings > Battery > Background power consumption management.\n'
+          '2. Find PinTalk and choose "Allow high background power consumption".\n'
+          '3. Turn ON Autostart for PinTalk.';
+    }
+    if (has(['samsung'])) {
+      return '1. Open App settings below, then Battery > Unrestricted.\n'
+          '2. Settings > Battery > Background usage limits: remove PinTalk from "Sleeping apps" and "Deep sleeping apps".';
+    }
+    return '1. Open App settings below, then Battery.\n'
+        '2. Choose Unrestricted (or "No restrictions").\n'
+        '3. If your phone has an Autostart or "Run in background" switch, turn it ON.';
+  }
+
+  /// Shows steps for the phone's brand. These phones close apps aggressively.
+  Future<void> _showBatteryGuide() async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('One more step on ${_brandName()}'),
+        content: SingleChildScrollView(
+          child: Text(
+            'Your phone may close PinTalk when the screen is off. Menu names '
+            'vary a little by phone model.\n\n${_batterySteps()}',
+            style: const TextStyle(height: 1.4),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => openAppSettings(),
+            child: const Text('App settings'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.orange),
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Done'),
+          ),
+        ],
+      ),
+    );
   }
 
   // ----------------------------------------------------------- voice + data
@@ -315,6 +419,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       _note('Lost connection, reconnecting (try $_reconnects)');
       _rebuildAndConnect();
     }
+    _autoFit();
     final last = _lastFixAt;
     if (_sharingLocation &&
         last != null &&
@@ -337,7 +442,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
         (map['acc'] as num?)?.toDouble() ?? 0,
         DateTime.now(),
       );
-      _fit(onlyOnce: true);
+      _autoFit();
       _refresh();
     } catch (_) {
       // Ignore anything that is not a location message.
@@ -376,6 +481,9 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     } catch (e) {
       _connError = 'Microphone problem: $e';
     }
+    if (_micService) {
+      _native.invokeMethod<void>('talking', on).catchError((Object _) {});
+    }
     _refresh();
   }
 
@@ -394,7 +502,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       distanceFilter: 0,
       intervalDuration: const Duration(seconds: 4),
       foregroundNotificationConfig: const ForegroundNotificationConfig(
-        notificationTitle: 'TalkLoc is sharing your location',
+        notificationTitle: 'PinTalk is sharing your location',
         notificationText: 'Open the app to stop sharing.',
         enableWakeLock: true,
         setOngoing: true,
@@ -430,17 +538,59 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     }
     _me = Fix(p.latitude, p.longitude, p.accuracy, DateTime.now());
     _sendFix();
-    _fit(onlyOnce: true);
+    _autoFit();
     _refresh();
   }
 
-  void _fit({bool onlyOnce = false}) {
+  List<LatLng> _allPoints() => <LatLng>[
+        if (_me != null) _me!.point,
+        ..._others.values.map((f) => f.point),
+      ];
+
+  /// The part of the screen not covered by the top bar or the bottom panel.
+  Rect _safeRect() {
+    final size = MediaQuery.of(context).size;
+    return Rect.fromLTRB(36, 120, size.width - 36, size.height - 400);
+  }
+
+  Offset? _screenOf(LatLng p) {
+    try {
+      final sp = _map.camera.latLngToScreenPoint(p);
+      return Offset(sp.x.toDouble(), sp.y.toDouble());
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool _isHidden(LatLng p) {
+    final o = _screenOf(p);
+    if (o == null) return false;
+    return !_safeRect().contains(o);
+  }
+
+  /// Keeps both people in view. It re-fits whenever a pin leaves the visible
+  /// area, until you drag the map yourself ("Show both" turns it back on).
+  void _autoFit() {
+    if (!_mapReady || !_follow || !mounted) return;
+    final points = _allPoints();
+    if (points.isEmpty) return;
+    if (points.length == 1) {
+      if (!_fitDone) {
+        try {
+          _map.move(points.first, 16);
+          _fitDone = true;
+        } catch (e) {
+          _logFitError(e);
+        }
+      }
+      return;
+    }
+    if (!_fitDone || points.any(_isHidden)) _fitNow();
+  }
+
+  void _fitNow() {
     if (!_mapReady) return;
-    if (onlyOnce && _fitDone) return;
-    final points = <LatLng>[
-      if (_me != null) _me!.point,
-      ..._others.values.map((f) => f.point),
-    ];
+    final points = _allPoints();
     if (points.isEmpty) return;
     try {
       if (points.length == 1) {
@@ -453,9 +603,84 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
             maxZoom: 17,
           ),
         );
-        _fitDone = true;
       }
-    } catch (_) {}
+      _fitDone = true;
+    } catch (e) {
+      _logFitError(e);
+    }
+  }
+
+  void _logFitError(Object e) {
+    final text = e.toString();
+    if (text == _lastFitError) return;
+    _lastFitError = text;
+    _note('Map fit problem: $text');
+  }
+
+  /// An arrow at the screen edge pointing to a partner who is off the map view.
+  Widget? _offscreenArrow(String id, Fix f, Fix? me) {
+    if (!_mapReady) return null;
+    final o = _screenOf(f.point);
+    if (o == null) return null;
+    final r = _safeRect();
+    if (r.contains(o)) return null;
+    final c = r.center;
+    final d = o - c;
+    final tx = d.dx == 0 ? double.infinity : (r.width / 2) / d.dx.abs();
+    final ty = d.dy == 0 ? double.infinity : (r.height / 2) / d.dy.abs();
+    final t = math.min(tx, ty);
+    final edge = c + d * t;
+    final angle = math.atan2(d.dx, -d.dy); // 0 = up
+    final label = me == null
+        ? _nameOf(id)
+        : '${_nameOf(id)}  ${_distanceText(Geolocator.distanceBetween(me.lat, me.lng, f.lat, f.lng))}';
+    const w = 150.0;
+    const h = 40.0;
+    final size = MediaQuery.of(context).size;
+    final left = (edge.dx - w / 2).clamp(8.0, size.width - w - 8).toDouble();
+    final top = (edge.dy - h / 2).clamp(110.0, size.height - 420.0).toDouble();
+    return Positioned(
+      left: left,
+      top: top,
+      child: GestureDetector(
+        onTap: () {
+          _follow = true;
+          _fitNow();
+          _refresh();
+        },
+        child: Container(
+          width: w,
+          height: h,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: AppColors.green,
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: const [BoxShadow(color: Color(0x4D14201F), blurRadius: 8)],
+          ),
+          child: Row(
+            children: [
+              Transform.rotate(
+                angle: angle,
+                child: const Icon(Icons.navigation, color: Colors.white, size: 20),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   // ------------------------------------------------------------ diagnostics
@@ -466,6 +691,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     final b = StringBuffer()
       ..writeln('Connection: ${_room.connectionState.name}')
       ..writeln('App state: ${_life.name}')
+      ..writeln('Phone: ${_brand.isEmpty ? 'unknown' : _brand}, lock-screen talk: ${_micService ? 'on' : 'off'}')
       ..writeln('GPS updates: $_fixCount (last ${ago(_lastFixAt)})')
       ..writeln(
         'Location sent: $_sentCount (last ${ago(_lastSentAt)}), '
@@ -538,6 +764,13 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
                     ),
                   ),
                 ],
+              ),
+              TextButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  _showBatteryGuide();
+                },
+                child: const Text('Battery help for my phone'),
               ),
             ],
           ),
@@ -807,9 +1040,15 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
               options: MapOptions(
                 initialCenter: const LatLng(20.5937, 78.9629),
                 initialZoom: 4.5,
+                onPositionChanged: (camera, hasGesture) {
+                  if (hasGesture && _follow) {
+                    _follow = false;
+                    _refresh();
+                  }
+                },
                 onMapReady: () {
                   _mapReady = true;
-                  _fit(onlyOnce: true);
+                  _autoFit();
                 },
               ),
               children: [
@@ -827,6 +1066,9 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
+          for (final entry in _others.entries)
+            if (_offscreenArrow(entry.key, entry.value, me) != null)
+              _offscreenArrow(entry.key, entry.value, me)!,
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -883,7 +1125,9 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(width: 8),
                   _circleButton(Icons.center_focus_strong, 'Show both', () {
-                    _fit();
+                    _follow = true;
+                    _fitNow();
+                    _refresh();
                   }),
                 ],
               ),

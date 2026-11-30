@@ -1,4 +1,4 @@
-# TalkLoc prototype (test build)
+# PinTalk prototype (test build)
 
 A small Android app to test the riskiest part of the idea: **hold-to-talk voice and the other person's live location on the same screen, between two phones.**
 
@@ -33,7 +33,7 @@ The code and the build recipe (`.github/workflows/build-apk.yml`) are in this re
 
 1. Get `app-release.apk` onto the phone (send it to yourself on WhatsApp, Google Drive or email).
 2. Tap it. If the phone asks, allow **Install unknown apps** for that app (Chrome, WhatsApp, Files).
-3. Open **TalkLoc**.
+3. Open **PinTalk**.
 
 ## Part 4: Make the voice passes (tokens)
 
@@ -49,7 +49,7 @@ The code and the build recipe (`.github/workflows/build-apk.yml`) are in this re
 
 ## Part 5: Test
 
-On each phone: open TalkLoc, paste the server address and that phone's token, tap **Connect**.
+On each phone: open PinTalk, paste the server address and that phone's token, tap **Connect**.
 
 - Tap **Continue** on the location notice, then allow location. When your phone shows the settings page choose **Allow all the time**. Allow the microphone and notifications.
 - When both phones are connected each shows the other's pin, the distance and the direction.
@@ -60,11 +60,11 @@ On each phone: open TalkLoc, paste the server address and that phone's token, ta
 | Test | What to look for |
 |---|---|
 | Walk apart 100 m, hold to talk | Voice clear? Pin and distance move? |
-| Lock the screen for 5 minutes | Does the other phone's pin keep moving? A notification "TalkLoc is sharing your location" should stay on |
+| Lock the screen for 5 minutes | Does the other phone's pin keep moving? A notification "PinTalk is sharing your location" should stay on |
 | Switch to another app for 5 minutes | Same question |
 | Turn mobile data to 3G or weak signal | Does voice still work? Does "Updated" show a recent time? |
 | Battery after 1 hour | Note the percentage used |
-| Try on a Xiaomi, Oppo or Vivo phone if you can | These close apps the most. In phone settings set TalkLoc battery to **No restrictions** and turn on **Autostart** |
+| Try on a Xiaomi, Oppo or Vivo phone if you can | These close apps the most. In phone settings set PinTalk battery to **No restrictions** and turn on **Autostart** |
 
 Write down what fails, with the phone model. That is the real result of this prototype.
 
@@ -89,7 +89,15 @@ Write down what fails, with the phone model. That is the real result of this pro
 
 ## Version 2 notes (locked-screen and accuracy fixes)
 
-- **Keep sharing when the screen is off.** The app now asks your phone to let it run in the background. Choose **Allow**. On Xiaomi, Oppo, Vivo, Realme and Samsung phones also open the phone's app settings for TalkLoc and set battery to **No restrictions** and turn on **Autostart** or **Allow background activity**.
+- **Keep sharing when the screen is off.** The app now asks your phone to let it run in the background. Choose **Allow**. On Xiaomi, Oppo, Vivo, Realme and Samsung phones also open the phone's app settings for PinTalk and set battery to **No restrictions** and turn on **Autostart** or **Allow background activity**.
 - **Reconnect.** If the connection drops while the screen is off, the app now reconnects by itself, and restarts GPS if no update arrives for a minute.
-- **Pin accuracy.** The map now draws a circle around each pin showing how precise the GPS is. If the phone only has an approximate location, the app says so. In the phone's TalkLoc location permission, turn on **Use precise location**, and test outdoors with a clear sky.
+- **Pin accuracy.** The map now draws a circle around each pin showing how precise the GPS is. If the phone only has an approximate location, the app says so. In the phone's PinTalk location permission, turn on **Use precise location**, and test outdoors with a clear sky.
 - **Diagnostics.** Tap the bug icon at the top of the map screen. It shows connection state, GPS updates, location sent, and a time-stamped log. After a locked-screen test, open it, tap **Copy**, and send it to me.
+
+## Version 3 (PinTalk)
+
+- **Renamed to PinTalk.** Same app id, so it installs over the old version.
+- **Map keeps both people in view.** If a pin leaves the visible map (far partner, partner moving), the map re-fits. Dragging the map turns this off; the top-right **Show both** button turns it back on. A green arrow with name and distance appears at the screen edge when your partner is off the map.
+- **Talk with the screen off.** A "PinTalk is on" notification with a **Talk / Stop** button stays on. Tap Talk to speak, tap Stop to listen again. The first time, open the app once so it can start.
+- **Battery help.** After the permission step the app shows steps for your phone brand. It is also under the bug icon > "Battery help for my phone".
+- New H icon. Map fit problems are written to the diagnostics log.

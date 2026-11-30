@@ -20,6 +20,7 @@ PERMISSIONS = [
     "ACCESS_BACKGROUND_LOCATION",
     "FOREGROUND_SERVICE",
     "FOREGROUND_SERVICE_LOCATION",
+    "FOREGROUND_SERVICE_MICROPHONE",
     "POST_NOTIFICATIONS",
     "WAKE_LOCK",
     "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
@@ -37,7 +38,13 @@ def patch_manifest(path: pathlib.Path) -> None:
             )
     if lines and "<application" in text:
         text = text.replace("<application", "".join(lines) + "    <application", 1)
-    text = re.sub(r'android:label="[^"]*"', 'android:label="TalkLoc"', text, count=1)
+    text = re.sub(r'android:label="[^"]*"', 'android:label="PinTalk"', text, count=1)
+    if "MicService" not in text:
+        service = (
+            '        <service android:name=".MicService" android:exported="false"\n'
+            '            android:foregroundServiceType="microphone"/>\n'
+        )
+        text = text.replace("</application>", service + "    </application>", 1)
     path.write_text(text)
 
 
@@ -51,6 +58,19 @@ def patch_gradle(path: pathlib.Path) -> bool:
     return False
 
 
+def install_kotlin(root: pathlib.Path) -> bool:
+    """Replaces MainActivity and adds MicService (lock-screen talk)."""
+    kotlin = root / "android/app/src/main/kotlin/app/circles/talkloc"
+    if not kotlin.exists():
+        print("Kotlin folder not found: " + str(kotlin), file=sys.stderr)
+        return False
+    for name in ("MainActivity.kt", "MicService.kt"):
+        source = root / "scripts/android" / name
+        (kotlin / name).write_text(source.read_text())
+    print("MainActivity.kt and MicService.kt installed.")
+    return True
+
+
 def main() -> int:
     root = pathlib.Path(".")
     manifest = root / "android/app/src/main/AndroidManifest.xml"
@@ -59,6 +79,8 @@ def main() -> int:
         return 1
     patch_manifest(manifest)
     print("Manifest patched.")
+    if not install_kotlin(root):
+        return 1
 
     changed = False
     for name in ("android/app/build.gradle.kts", "android/app/build.gradle"):

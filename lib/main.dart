@@ -4,16 +4,16 @@ import 'setup_screen.dart';
 import 'theme.dart';
 
 void main() {
-  runApp(const TalkLocApp());
+  runApp(const PinTalkApp());
 }
 
-class TalkLocApp extends StatelessWidget {
-  const TalkLocApp({super.key});
+class PinTalkApp extends StatelessWidget {
+  const PinTalkApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'TalkLoc',
+      title: 'PinTalk',
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       home: const SetupScreen(),
