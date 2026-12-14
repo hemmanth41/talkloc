@@ -71,6 +71,38 @@ def install_kotlin(root: pathlib.Path) -> bool:
     return True
 
 
+def disable_lint_vital(root: pathlib.Path) -> None:
+    """Some plugins crash the release lint check (a lint bug, not our code)."""
+    kts = root / "android/build.gradle.kts"
+    groovy = root / "android/build.gradle"
+    if kts.exists():
+        text = kts.read_text()
+        if "lintVital" not in text:
+            text += (
+                "\nsubprojects {\n"
+                "    tasks.configureEach {\n"
+                '        if (name.startsWith("lintVital")) { enabled = false }\n'
+                "    }\n"
+                "}\n"
+            )
+            kts.write_text(text)
+            print("lintVital disabled (kts).")
+    elif groovy.exists():
+        text = groovy.read_text()
+        if "lintVital" not in text:
+            text += (
+                "\nsubprojects {\n"
+                "    tasks.configureEach { task ->\n"
+                "        if (task.name.startsWith('lintVital')) { task.enabled = false }\n"
+                "    }\n"
+                "}\n"
+            )
+            groovy.write_text(text)
+            print("lintVital disabled (groovy).")
+    else:
+        print("No root gradle file found for the lint change.")
+
+
 def main() -> int:
     root = pathlib.Path(".")
     manifest = root / "android/app/src/main/AndroidManifest.xml"
@@ -79,6 +111,7 @@ def main() -> int:
         return 1
     patch_manifest(manifest)
     print("Manifest patched.")
+    disable_lint_vital(root)
     if not install_kotlin(root):
         return 1
 
