@@ -1,0 +1,55 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // One profile per person. Only the owner can read it.
+    match /users/{userId} {
+      allow get: if request.auth != null && request.auth.uid == userId;
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['username', 'displayName', 'createdAt'])
+        && getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.username)).data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Username lookup. You can look up a name you know, but not list them all.
+    match /usernames/{username} {
+      allow get: if request.auth != null;
+      allow create: if request.auth != null
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['uid', 'displayName'])
+        && username.matches('^[a-z0-9_]{3,20}$');
+      allow update, delete: if false;
+    }
+
+    // A connection between two people. Only the two members can see it.
+    match /connections/{pairId} {
+      allow get: if request.auth != null
+        && (resource == null || request.auth.uid in resource.data.members);
+      allow list: if request.auth != null
+        && request.auth.uid in resource.data.members;
+
+      // Ask to connect: you are one of the two members and you are the requester.
+      allow create: if request.auth != null
+        && request.resource.data.members.size() == 2
+        && request.auth.uid in request.resource.data.members
+        && request.resource.data.requestedBy == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.members[0] != request.resource.data.members[1]
+        && request.resource.data.keys().hasOnly(['members', 'status', 'requestedBy', 'names', 'usernames', 'createdAt']);
+
+      // Only the person who was asked can accept.
+      allow update: if request.auth != null
+        && request.auth.uid in resource.data.members
+        && resource.data.status == 'pending'
+        && resource.data.requestedBy != request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status == 'accepted';
+
+      // Either person can decline, cancel or remove.
+      allow delete: if request.auth != null
+        && request.auth.uid in resource.data.members;
+    }
+  }
+}

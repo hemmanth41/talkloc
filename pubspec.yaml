@@ -15,6 +15,10 @@ dependencies:
   latlong2: ^0.9.1
   permission_handler: ^11.3.1
   shared_preferences: ^2.3.2
+  firebase_core: any
+  firebase_auth: any
+  cloud_firestore: any
+  cloud_functions: any
 
 dev_dependencies:
   flutter_launcher_icons: ^0.14.3

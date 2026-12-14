@@ -101,3 +101,12 @@ Write down what fails, with the phone model. That is the real result of this pro
 - **Talk with the screen off.** A "PinTalk is on" notification with a **Talk / Stop** button stays on. Tap Talk to speak, tap Stop to listen again. The first time, open the app once so it can start.
 - **Battery help.** After the permission step the app shows steps for your phone brand. It is also under the bug icon > "Battery help for my phone".
 - New H icon. Map fit problems are written to the diagnostics log.
+
+## Version 4 (accounts)
+
+- Sign up with email and password, choose a name and a unique @username.
+- **Add person** by username. They see a request and must **Accept**. Voice then works straight away.
+- **Share my location** is a separate switch on the talk screen, so each person decides for themselves.
+- **Tap to talk** (tap again to stop) or hold. **Hands-free** keeps the mic open and turns itself off after 2 quiet minutes.
+- The token is made by a server function (`functions/index.js`). Deploy steps need three GitHub secrets for LiveKit and one for Firebase (see the chat).
+- "Manual test mode" in the top-right menu still works with a hand-made token.

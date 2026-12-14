@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'backend.dart';
 import 'theme.dart';
 
 /// One shared position (mine or my partner's).
@@ -26,10 +27,21 @@ class Fix {
 
 /// The main screen: map + hold-to-talk + live distance, all in one place.
 class TalkScreen extends StatefulWidget {
-  const TalkScreen({super.key, required this.url, required this.token});
+  const TalkScreen({
+    super.key,
+    this.url = '',
+    this.token = '',
+    this.tokenProvider,
+    this.partnerLabel,
+  });
 
+  /// Fixed address and token (manual test mode).
   final String url;
   final String token;
+
+  /// When set, a fresh token is requested from the server on every connect.
+  final Future<RoomAccess> Function()? tokenProvider;
+  final String? partnerLabel;
 
   @override
   State<TalkScreen> createState() => _TalkScreenState();
@@ -54,6 +66,11 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   bool _mapReady = false;
   bool _fitDone = false;
   bool _follow = true;
+  bool _shareLoc = true;
+  bool _handsFree = false;
+  DateTime _lastVoiceAt = DateTime.now();
+  DateTime _downAt = DateTime.now();
+  bool _wasTalking = false;
   bool _micService = false;
   String _brand = '';
   String? _lastFitError;
@@ -79,10 +96,13 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _wireRoom();
     _native.setMethodCallHandler((call) async {
-      if (call.method == 'toggleTalk') await _talk(!_talking);
+      if (call.method == 'toggleTalk' && !_handsFree) await _talk(!_talking);
       return null;
     });
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) => _refresh());
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      _voiceWatch();
+      _refresh();
+    });
     _watchdog = Timer.periodic(const Duration(seconds: 10), (_) => _watch());
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
@@ -371,7 +391,15 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     if (_connecting || _leaving) return;
     _connecting = true;
     try {
-      await _room.connect(widget.url, widget.token);
+      var url = widget.url;
+      var token = widget.token;
+      final provider = widget.tokenProvider;
+      if (provider != null) {
+        final access = await provider();
+        url = access.url;
+        token = access.token;
+      }
+      await _room.connect(url, token);
       try {
         await Hardware.instance.setSpeakerphoneOn(true);
       } catch (_) {}
@@ -383,7 +411,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     } catch (e) {
       final text = e.toString();
       var hint = '';
-      if (text.toLowerCase().contains('token')) {
+      if (widget.tokenProvider == null && text.toLowerCase().contains('token')) {
         hint = '\n\nThis usually means the API key and secret were copied '
             'wrongly, belong to a different LiveKit project than this server '
             'address, or the token has expired. Go back, check the token '
@@ -436,6 +464,11 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     try {
       final map = jsonDecode(utf8.decode(e.data)) as Map<String, dynamic>;
       final id = e.participant?.identity ?? 'partner';
+      if (map['off'] == true) {
+        _others.remove(id);
+        _refresh();
+        return;
+      }
       _others[id] = Fix(
         (map['lat'] as num).toDouble(),
         (map['lng'] as num).toDouble(),
@@ -451,7 +484,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
 
   Future<void> _sendFix() async {
     final me = _me;
-    if (me == null) return;
+    if (me == null || !_shareLoc) return;
     if (_room.connectionState != ConnectionState.connected) return;
     final payload = jsonEncode(<String, dynamic>{
       'lat': me.lat,
@@ -489,7 +522,52 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
 
   // --------------------------------------------------------------- location
 
+  Future<void> _setShare(bool on) async {
+    _shareLoc = on;
+    if (on) {
+      await _startLocation();
+    } else {
+      await _posSub?.cancel();
+      _posSub = null;
+      _beat?.cancel();
+      _sharingLocation = false;
+      _me = null;
+      _note('Location sharing turned off');
+      try {
+        await _room.localParticipant?.publishData(
+          utf8.encode(jsonEncode(<String, dynamic>{'off': true})),
+          reliable: true,
+          topic: 'loc',
+        );
+      } catch (_) {}
+    }
+    _refresh();
+  }
+
+  Future<void> _setHandsFree(bool on) async {
+    _handsFree = on;
+    _lastVoiceAt = DateTime.now();
+    _note(on ? 'Hands-free on' : 'Hands-free off');
+    await _talk(on);
+  }
+
+  /// Turns hands-free off after two quiet minutes to save battery and data.
+  void _voiceWatch() {
+    if (!_handsFree) return;
+    final speaking = (_room.localParticipant?.isSpeaking ?? false) ||
+        _room.remoteParticipants.values.any((p) => p.isSpeaking);
+    final now = DateTime.now();
+    if (speaking) {
+      _lastVoiceAt = now;
+    } else if (now.difference(_lastVoiceAt).inSeconds > 120) {
+      _handsFree = false;
+      _talk(false);
+      _note('Hands-free turned off after 2 quiet minutes');
+    }
+  }
+
   Future<void> _startLocation() async {
+    if (!_shareLoc) return;
     if (!await Geolocator.isLocationServiceEnabled()) {
       _locError = 'Turn on location (GPS) in your phone settings.';
       _note('Location service is off');
@@ -942,7 +1020,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     }
 
     final partnerName =
-        otherId == null ? 'Waiting for partner' : _nameOf(otherId);
+        otherId == null ? (widget.partnerLabel ?? 'Waiting for partner') : _nameOf(otherId);
     final partnerSpeaking =
         _room.remoteParticipants.values.any((p) => p.isSpeaking);
 
@@ -1199,41 +1277,77 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
                     ],
                   ),
                   const SizedBox(height: 20),
-                  Semantics(
-                    button: true,
-                    label: 'Hold to talk',
-                    child: Listener(
-                      onPointerDown: (_) => _talk(true),
-                      onPointerUp: (_) => _talk(false),
-                      onPointerCancel: (_) => _talk(false),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 120),
-                        width: 112,
-                        height: 112,
-                        decoration: BoxDecoration(
-                          color: _talking
-                              ? AppColors.orangeDark
-                              : AppColors.orange,
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0x40C93A08),
-                              blurRadius: 0,
-                              spreadRadius: _talking ? 20 : 8,
-                            ),
-                          ],
-                        ),
-                        child: const Icon(
-                          Icons.mic,
-                          color: Colors.white,
-                          size: 48,
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      FilterChip(
+                        label: const Text('Share my location'),
+                        selected: _shareLoc,
+                        onSelected: _setShare,
+                      ),
+                      const SizedBox(width: 8),
+                      FilterChip(
+                        label: const Text('Hands-free'),
+                        selected: _handsFree,
+                        onSelected: _setHandsFree,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  IgnorePointer(
+                    ignoring: _handsFree,
+                    child: Semantics(
+                      button: true,
+                      label: 'Talk',
+                      child: Listener(
+                        onPointerDown: (_) {
+                          _downAt = DateTime.now();
+                          _wasTalking = _talking;
+                          _talk(!_talking);
+                        },
+                        onPointerUp: (_) {
+                          // A quick tap keeps the mic on until the next tap.
+                          // Holding longer stops when you let go.
+                          final held = DateTime.now().difference(_downAt);
+                          if (!_wasTalking &&
+                              held > const Duration(milliseconds: 400)) {
+                            _talk(false);
+                          }
+                        },
+                        onPointerCancel: (_) {
+                          if (!_wasTalking) _talk(false);
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 120),
+                          width: 112,
+                          height: 112,
+                          decoration: BoxDecoration(
+                            color: (_talking || _handsFree)
+                                ? AppColors.orangeDark
+                                : AppColors.orange,
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(
+                                color: const Color(0x40C93A08),
+                                blurRadius: 0,
+                                spreadRadius: (_talking || _handsFree) ? 20 : 8,
+                              ),
+                            ],
+                          ),
+                          child: const Icon(
+                            Icons.mic,
+                            color: Colors.white,
+                            size: 48,
+                          ),
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(height: 14),
                   Text(
-                    _talking ? 'Release to listen' : 'Hold to talk',
+                    _handsFree
+                        ? 'Hands-free: mic is open'
+                        : (_talking ? 'Tap to stop' : 'Tap to talk, or hold'),
                     style: const TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,

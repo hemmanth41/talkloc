@@ -1,0 +1,58 @@
+name: Deploy Firebase
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'firestore.rules'
+      - 'firebase.json'
+      - 'functions/**'
+      - '.github/workflows/deploy-firebase.yml'
+
+jobs:
+  rules:
+    name: Deploy database rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Firebase tools
+        run: npm install -g firebase-tools
+      - name: Save the deploy key
+        run: echo '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}' > "$RUNNER_TEMP/key.json"
+      - name: Deploy rules
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/key.json
+        run: firebase deploy --only firestore:rules --project pintalk-264bb --non-interactive
+
+  functions:
+    name: Deploy token function
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Firebase tools
+        run: npm install -g firebase-tools
+      - name: Install function packages
+        run: npm install --prefix functions
+      - name: Save the deploy key
+        run: echo '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}' > "$RUNNER_TEMP/key.json"
+      - name: Store the LiveKit secrets in Firebase
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/key.json
+          LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
+          LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
+          LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
+        run: |
+          for NAME in LIVEKIT_API_KEY LIVEKIT_API_SECRET LIVEKIT_URL; do
+            printf '%s' "${!NAME}" | firebase functions:secrets:set "$NAME" --data-file - --force --project pintalk-264bb --non-interactive
+          done
+      - name: Deploy the function
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/key.json
+        run: firebase deploy --only functions --project pintalk-264bb --non-interactive --force
