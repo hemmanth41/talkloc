@@ -1,0 +1,29 @@
+name: Function logs
+
+on:
+  workflow_dispatch:
+
+jobs:
+  logs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Firebase tools
+        run: npm install -g firebase-tools
+      - name: Save the deploy key
+        run: echo '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}' > "$RUNNER_TEMP/key.json"
+      - name: List functions
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/key.json
+        run: firebase functions:list --project pintalk-264bb --non-interactive || true
+      - name: Recent logs
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/key.json
+        run: firebase functions:log --project pintalk-264bb --non-interactive -n 60 || true
+      - name: Check the function answers
+        run: |
+          curl -s -o /dev/null -w "HTTP %{http_code}\n" -X POST -H "Content-Type: application/json" -d '{"data":{}}' "https://asia-south1-pintalk-264bb.cloudfunctions.net/getRoomToken" || true
+          curl -s -X POST -H "Content-Type: application/json" -d '{"data":{}}' "https://asia-south1-pintalk-264bb.cloudfunctions.net/getRoomToken" | head -c 400 || true
