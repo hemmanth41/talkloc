@@ -115,13 +115,29 @@ class Backend {
   /// Asks the server for a voice-room token for an accepted connection.
   static Future<RoomAccess> roomAccess(String connectionId) async {
     final callable = FirebaseFunctions.instanceFor(region: 'asia-south1')
-        .httpsCallable('getRoomToken');
-    final result = await callable
-        .call<Map<Object?, Object?>>(<String, dynamic>{
-      'connectionId': connectionId,
-    });
-    final data = result.data;
-    return RoomAccess(data['url'] as String, data['token'] as String);
+        .httpsCallable(
+      'getRoomToken',
+      options: HttpsCallableOptions(timeout: const Duration(seconds: 30)),
+    );
+    FirebaseFunctionsException? last;
+    // The server may need a moment to wake up, so try a few times.
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      try {
+        final result = await callable
+            .call<Map<Object?, Object?>>(<String, dynamic>{
+          'connectionId': connectionId,
+        });
+        final data = result.data;
+        return RoomAccess(data['url'] as String, data['token'] as String);
+      } on FirebaseFunctionsException catch (e) {
+        last = e;
+        if (e.code != 'unavailable' && e.code != 'deadline-exceeded') break;
+        await Future<void>.delayed(Duration(seconds: attempt * 2));
+      }
+    }
+    throw Exception(
+      'Server said ${last?.code}: ${last?.message} ${last?.details ?? ''}',
+    );
   }
 
   static Future<void> signOut() => _auth.signOut();

@@ -14,9 +14,27 @@ const LIVEKIT_URL = defineSecret('LIVEKIT_URL');
 exports.getRoomToken = onCall(
   {
     region: 'asia-south1',
+    memory: '512MiB',
+    timeoutSeconds: 30,
+    maxInstances: 10,
     secrets: [LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_URL],
   },
   async (request) => {
+    try {
+      return await makeToken(request);
+    } catch (e) {
+      if (e instanceof HttpsError) {
+        console.warn('getRoomToken refused:', e.code, e.message);
+        throw e;
+      }
+      console.error('getRoomToken failed:', e && e.stack ? e.stack : String(e));
+      throw new HttpsError('internal', 'Token server error: ' + (e && e.message ? e.message : String(e)));
+    }
+  }
+);
+
+async function makeToken(request) {
+  {
     if (!request.auth) {
       throw new HttpsError('unauthenticated', 'Please sign in.');
     }
@@ -51,6 +69,7 @@ exports.getRoomToken = onCall(
       canSubscribe: true,
       canPublishData: true,
     });
+    console.log('getRoomToken ok for', uid, 'room', id);
     return { url: LIVEKIT_URL.value().trim(), token: await token.toJwt() };
   }
-);
+}
