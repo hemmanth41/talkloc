@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'backend.dart';
 import 'home_screen.dart';
+import 'push.dart';
 import 'theme.dart';
 
 /// Decides what to show: sign in, finish the profile, or the home screen.
@@ -32,7 +33,7 @@ class AuthGate extends StatelessWidget {
             }
             final data = profile.data!.data();
             if (data == null) return const ProfileScreen();
-            return HomeScreen(profile: data);
+            return PushBoot(child: HomeScreen(profile: data));
           },
         );
       },

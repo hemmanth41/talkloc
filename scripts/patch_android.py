@@ -23,6 +23,8 @@ PERMISSIONS = [
     "FOREGROUND_SERVICE_MICROPHONE",
     "POST_NOTIFICATIONS",
     "WAKE_LOCK",
+    "VIBRATE",
+    "USE_FULL_SCREEN_INTENT",
     "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
 ]
 
@@ -71,6 +73,24 @@ def install_kotlin(root: pathlib.Path) -> bool:
     return True
 
 
+def write_firebase_strings(root: pathlib.Path) -> None:
+    """Lets Android start Firebase by itself when a call message arrives and the app is closed."""
+    res = root / "android/app/src/main/res/values"
+    res.mkdir(parents=True, exist_ok=True)
+    (res / "firebase_strings.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<resources>\n"
+        '    <string name="google_app_id" translatable="false">1:394563398586:android:7e62c3cb4f6e57f5e8cb83</string>\n'
+        '    <string name="gcm_defaultSenderId" translatable="false">394563398586</string>\n'
+        '    <string name="google_api_key" translatable="false">AIzaSyCCRU01sdsng-dJy2Z65BqIk9y0KarSQsY</string>\n'
+        '    <string name="google_crash_reporting_api_key" translatable="false">AIzaSyCCRU01sdsng-dJy2Z65BqIk9y0KarSQsY</string>\n'
+        '    <string name="project_id" translatable="false">pintalk-264bb</string>\n'
+        '    <string name="google_storage_bucket" translatable="false">pintalk-264bb.firebasestorage.app</string>\n'
+        "</resources>\n"
+    )
+    print("firebase_strings.xml written.")
+
+
 def disable_lint_vital(root: pathlib.Path) -> None:
     """Some plugins crash the release lint check (a lint bug, not our code)."""
     kts = root / "android/build.gradle.kts"
@@ -112,6 +132,7 @@ def main() -> int:
     patch_manifest(manifest)
     print("Manifest patched.")
     disable_lint_vital(root)
+    write_firebase_strings(root)
     if not install_kotlin(root):
         return 1
 

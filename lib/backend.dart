@@ -140,5 +140,36 @@ class Backend {
     );
   }
 
+  /// Saves this phone's notification address so friends can ring it.
+  static Future<void> saveToken(String token) => _db
+      .collection('devices')
+      .doc(uid)
+      .set(<String, dynamic>{
+        'tokens': FieldValue.arrayUnion(<String>[token]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+  /// Rings or nudges the other person. kind: call, nudge, cancel or decline.
+  /// Returns {'sent': n, 'reason': text}.
+  static Future<Map<String, dynamic>> ring(
+    String connectionId,
+    String kind,
+  ) async {
+    try {
+      final result = await FirebaseFunctions.instanceFor(region: 'asia-south1')
+          .httpsCallable('ring')
+          .call<Map<Object?, Object?>>(<String, dynamic>{
+        'connectionId': connectionId,
+        'kind': kind,
+      });
+      return <String, dynamic>{
+        'sent': result.data['sent'] ?? 0,
+        'reason': result.data['reason'] ?? '',
+      };
+    } catch (e) {
+      return <String, dynamic>{'sent': 0, 'reason': 'error: $e'};
+    }
+  }
+
   static Future<void> signOut() => _auth.signOut();
 }

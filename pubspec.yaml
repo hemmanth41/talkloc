@@ -19,6 +19,8 @@ dependencies:
   firebase_auth: any
   cloud_firestore: any
   cloud_functions: any
+  firebase_messaging: any
+  flutter_callkit_incoming: ^2.5.0
 
 dev_dependencies:
   flutter_launcher_icons: ^0.14.3

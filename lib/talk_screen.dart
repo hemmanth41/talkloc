@@ -11,6 +11,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'backend.dart';
+import 'push.dart';
 import 'theme.dart';
 
 /// One shared position (mine or my partner's).
@@ -33,7 +34,15 @@ class TalkScreen extends StatefulWidget {
     this.token = '',
     this.tokenProvider,
     this.partnerLabel,
+    this.connectionId,
+    this.ringOnStart = false,
   });
+
+  /// The connection this call belongs to (used to ring the other person).
+  final String? connectionId;
+
+  /// True when you start the call: the other person's phone rings.
+  final bool ringOnStart;
 
   /// Fixed address and token (manual test mode).
   final String url;
@@ -66,6 +75,10 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   bool _mapReady = false;
   bool _fitDone = false;
   bool _follow = true;
+  DateTime? _ringStartedAt;
+  bool _answered = false;
+  String? _declinedText;
+  StreamSubscription<String>? _declineSub;
   bool _shareLoc = true;
   bool _handsFree = false;
   DateTime _lastVoiceAt = DateTime.now();
@@ -104,12 +117,25 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       _refresh();
     });
     _watchdog = Timer.periodic(const Duration(seconds: 10), (_) => _watch());
+    _declineSub = Push.declined.listen((id) {
+      if (id == widget.connectionId) {
+        _declinedText = '${widget.partnerLabel ?? 'Your friend'} declined';
+        _ringStartedAt = null;
+        _refresh();
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
   @override
   void dispose() {
     _leaving = true;
+    _declineSub?.cancel();
+    final id = widget.connectionId;
+    if (id != null && _ringStartedAt != null && !_answered) {
+      // You hung up before they answered: stop their phone ringing.
+      Backend.ring(id, 'cancel');
+    }
     WidgetsBinding.instance.removeObserver(this);
     _tick?.cancel();
     _beat?.cancel();
@@ -157,6 +183,15 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
 
   // ---------------------------------------------------------------- start
 
+  String _waitingText() {
+    final who = widget.partnerLabel ?? 'your friend';
+    if (_declinedText != null) return _declinedText!;
+    final started = _ringStartedAt;
+    if (started == null) return 'Waiting for $who';
+    final secs = DateTime.now().difference(started).inSeconds;
+    return secs < 30 ? 'Ringing $who...' : '$who did not answer';
+  }
+
   Future<void> _start() async {
     _note('Started');
     final agreed = await _showDisclosure();
@@ -169,6 +204,18 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     }
     await _connect();
     await _startMic();
+    if (widget.ringOnStart &&
+        widget.connectionId != null &&
+        _room.connectionState == ConnectionState.connected) {
+      _ringStartedAt = DateTime.now();
+      _note('Ringing');
+      final result = await Backend.ring(widget.connectionId!, 'call');
+      _note('Ring result: $result');
+      if (result['sent'] == 0) {
+        // Nobody to ring (no phone registered yet, or rung a moment ago).
+        _ringStartedAt = null;
+      }
+    }
     if (locationOk) {
       await _startLocation();
     } else {
@@ -362,6 +409,9 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       ..on<DataReceivedEvent>(_onData)
       ..on<ParticipantConnectedEvent>((e) {
         _note('${e.participant.identity} joined');
+        _answered = true;
+        _ringStartedAt = null;
+        _declinedText = null;
         _sendFix();
         _refresh();
       })
@@ -1020,7 +1070,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
     }
 
     final partnerName =
-        otherId == null ? (widget.partnerLabel ?? 'Waiting for partner') : _nameOf(otherId);
+        otherId == null ? _waitingText() : _nameOf(otherId);
     final partnerSpeaking =
         _room.remoteParticipants.values.any((p) => p.isSpeaking);
 

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'backend.dart';
 import 'setup_screen.dart';
+import 'push.dart';
 import 'talk_screen.dart';
 import 'theme.dart';
 
@@ -84,7 +85,27 @@ class HomeScreen extends StatelessWidget {
       MaterialPageRoute<void>(
         builder: (_) => TalkScreen(
           partnerLabel: name,
+          connectionId: id,
+          ringOnStart: true,
           tokenProvider: () => Backend.roomAccess(id),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _nudge(BuildContext context, String id, String name) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final result = await Backend.ring(id, 'nudge');
+    final sent = result['sent'];
+    final reason = '${result['reason']}';
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          sent is int && sent > 0
+              ? 'Nudge sent to $name.'
+              : reason == 'throttled'
+                  ? 'You nudged $name a moment ago. Try again soon.'
+                  : '$name has not opened PinTalk on a phone yet.',
         ),
       ),
     );
@@ -236,6 +257,14 @@ class HomeScreen extends StatelessWidget {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      IconButton(
+                        tooltip: 'Send a quiet nudge',
+                        onPressed: () => _nudge(context, r.id, r.name),
+                        icon: const Icon(
+                          Icons.notifications_active_outlined,
+                          color: AppColors.green,
+                        ),
+                      ),
                       IconButton(
                         tooltip: 'Remove',
                         onPressed: () => _confirmRemove(

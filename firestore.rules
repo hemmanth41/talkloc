@@ -23,6 +23,16 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Each phone's notification address. Only the owner can write it.
+    // The server reads it to ring the person.
+    match /devices/{userId} {
+      allow get, create, update: if request.auth != null
+        && request.auth.uid == userId
+        && (request.method == 'get'
+            || request.resource.data.keys().hasOnly(['tokens', 'updatedAt']));
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
     // A connection between two people. Only the two members can see it.
     match /connections/{pairId} {
       allow get: if request.auth != null
