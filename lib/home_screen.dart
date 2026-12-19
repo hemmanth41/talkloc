@@ -232,22 +232,18 @@ class HomeScreen extends StatelessWidget {
               for (final r in incoming)
                 _card(
                   r,
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextButton(
-                        onPressed: () => Backend.remove(r.id),
-                        child: const Text('Decline'),
-                      ),
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppColors.green,
-                        ),
-                        onPressed: () => Backend.accept(r.id),
-                        child: const Text('Accept'),
-                      ),
-                    ],
-                  ),
+                  subtitle: r.username.isEmpty ? 'wants to connect' : '@${r.username} wants to connect',
+                  actions: [
+                    OutlinedButton(
+                      onPressed: () => Backend.remove(r.id),
+                      child: const Text('Decline'),
+                    ),
+                    FilledButton(
+                      style: FilledButton.styleFrom(backgroundColor: AppColors.green),
+                      onPressed: () => Backend.accept(r.id),
+                      child: const Text('Accept'),
+                    ),
+                  ],
                 ),
               if (friends.isNotEmpty) _heading('Your people'),
               for (final r in friends)
@@ -257,31 +253,28 @@ class HomeScreen extends StatelessWidget {
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      IconButton(
-                        tooltip: 'Send a quiet nudge',
-                        onPressed: () => _nudge(context, r.id, r.name),
-                        icon: const Icon(
-                          Icons.notifications_active_outlined,
-                          color: AppColors.green,
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Remove',
-                        onPressed: () => _confirmRemove(
-                          context,
-                          r.id,
-                          'Remove ${r.name}?',
-                          'Remove',
-                        ),
-                        icon: const Icon(Icons.close, color: AppColors.muted),
-                      ),
-                      FilledButton.icon(
+                      FilledButton(
                         style: FilledButton.styleFrom(
                           backgroundColor: AppColors.orange,
+                          minimumSize: const Size(44, 44),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
                         ),
                         onPressed: () => _talk(context, r.id, r.name),
-                        icon: const Icon(Icons.mic, size: 18),
-                        label: const Text('Talk'),
+                        child: const Icon(Icons.mic, size: 22),
+                      ),
+                      PopupMenuButton<String>(
+                        tooltip: 'More',
+                        icon: const Icon(Icons.more_vert, color: AppColors.muted),
+                        onSelected: (v) {
+                          if (v == 'nudge') _nudge(context, r.id, r.name);
+                          if (v == 'remove') {
+                            _confirmRemove(context, r.id, 'Remove ${r.name}?', 'Remove');
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'nudge', child: Text('Send a quiet nudge')),
+                          PopupMenuItem(value: 'remove', child: Text('Remove')),
+                        ],
                       ),
                     ],
                   ),
@@ -290,6 +283,7 @@ class HomeScreen extends StatelessWidget {
               for (final r in outgoing)
                 _card(
                   r,
+                  subtitle: 'Request sent',
                   trailing: TextButton(
                     onPressed: () => _confirmRemove(
                       context,
@@ -319,25 +313,81 @@ class HomeScreen extends StatelessWidget {
         ),
       );
 
-  Widget _card(_Row r, {Widget? trailing, VoidCallback? onTap}) => Card(
-        elevation: 0,
-        color: AppColors.sand,
-        margin: const EdgeInsets.only(bottom: 8),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: ListTile(
-          onTap: onTap,
-          leading: CircleAvatar(
-            backgroundColor: AppColors.green,
-            child: Text(
-              r.name.isEmpty ? '?' : r.name.substring(0, 1).toUpperCase(),
-              style: const TextStyle(color: Colors.white),
-            ),
+  Widget _card(
+    _Row r, {
+    Widget? trailing,
+    VoidCallback? onTap,
+    String? subtitle,
+    List<Widget>? actions,
+  }) {
+    final sub = subtitle ?? (r.username.isEmpty ? null : '@${r.username}');
+    return Card(
+      elevation: 0,
+      color: AppColors.sand,
+      margin: const EdgeInsets.only(bottom: 10),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 24,
+                    backgroundColor: AppColors.green,
+                    child: Text(
+                      r.name.isEmpty ? '?' : r.name.substring(0, 1).toUpperCase(),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          r.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                        ),
+                        if (sub != null)
+                          Text(
+                            sub,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: AppColors.muted, fontSize: 13),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (trailing != null) trailing,
+                ],
+              ),
+              if (actions != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10, right: 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      for (final a in actions)
+                        Padding(padding: const EdgeInsets.only(left: 8), child: a),
+                    ],
+                  ),
+                ),
+            ],
           ),
-          title: Text(r.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: r.username.isEmpty ? null : Text('@${r.username}'),
-          trailing: trailing,
         ),
-      );
+      ),
+    );
+  }
 }
 
 class _Row {
