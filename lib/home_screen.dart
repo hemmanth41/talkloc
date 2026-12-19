@@ -2,18 +2,30 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
 import 'backend.dart';
+import 'new_circle_screen.dart';
+import 'privacy_screen.dart';
 import 'setup_screen.dart';
 import 'push.dart';
 import 'talk_screen.dart';
 import 'theme.dart';
 
 /// Your people: accepted connections to talk with, and waiting requests.
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.profile});
 
   final Map<String, dynamic> profile;
 
-  Future<void> _addPerson(BuildContext context) async {
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  Map<String, dynamic> get profile => widget.profile;
+  int _tab = 0; // 0 All, 1 People, 2 Groups
+  final Stream<QuerySnapshot<Map<String, dynamic>>> _connStream = Backend.myConnections();
+  final Stream<QuerySnapshot<Map<String, dynamic>>> _circleStream = Backend.myCircles();
+
+  Future<void> _addPerson() async {
     final controller = TextEditingController();
     String? problem;
     var busy = false;
@@ -80,6 +92,83 @@ class HomeScreen extends StatelessWidget {
     controller.dispose();
   }
 
+  void _talkGroup(String roomId, String name) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TalkScreen(
+          partnerLabel: name,
+          connectionId: roomId,
+          ringOnStart: true,
+          tokenProvider: () => Backend.roomAccess(roomId),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _newCircle(List<Friend> friends) async {
+    final made = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => NewCircleScreen(friends: friends),
+      ),
+    );
+    if (made == true && mounted) {
+      setState(() => _tab = 2);
+    }
+  }
+
+  void _addMenu(List<Friend> friends) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.cream,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.person_add_alt_1, color: AppColors.orange),
+              title: const Text('Add person'),
+              subtitle: const Text('Send a request by username'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _addPerson();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.groups_2_outlined, color: AppColors.green),
+              title: const Text('New circle'),
+              subtitle: const Text('Talk to several friends in one room'),
+              onTap: () {
+                Navigator.of(ctx).pop();
+                _newCircle(friends);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _leaveCircle(_Row r) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Leave ${r.name}?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.orange),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Leave'),
+          ),
+        ],
+      ),
+    );
+    if (yes == true) await Backend.leaveCircle(r.circleDocId!, r.members!);
+  }
+
   void _talk(BuildContext context, String id, String name) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -137,6 +226,26 @@ class HomeScreen extends StatelessWidget {
     if (yes == true) await Backend.remove(id);
   }
 
+  Widget _tabChip(int i, String label) {
+    final on = _tab == i;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        label: Text(label),
+        selected: on,
+        showCheckmark: false,
+        selectedColor: AppColors.green,
+        backgroundColor: AppColors.sand,
+        side: BorderSide.none,
+        labelStyle: TextStyle(
+          color: on ? Colors.white : AppColors.ink,
+          fontWeight: FontWeight.w600,
+        ),
+        onSelected: (_) => setState(() => _tab = i),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final me = Backend.uid;
@@ -148,6 +257,11 @@ class HomeScreen extends StatelessWidget {
           PopupMenuButton<String>(
             onSelected: (v) {
               if (v == 'out') Backend.signOut();
+              if (v == 'privacy') {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const PrivacyScreen()),
+                );
+              }
               if (v == 'manual') {
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(builder: (_) => const SetupScreen()),
@@ -155,21 +269,15 @@ class HomeScreen extends StatelessWidget {
               }
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'privacy', child: Text('Location sharing')),
               PopupMenuItem(value: 'manual', child: Text('Manual test mode')),
               PopupMenuItem(value: 'out', child: Text('Sign out')),
             ],
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: AppColors.orange,
-        foregroundColor: Colors.white,
-        onPressed: () => _addPerson(context),
-        icon: const Icon(Icons.person_add_alt_1),
-        label: const Text('Add person'),
-      ),
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: Backend.myConnections(),
+        stream: _connStream,
         builder: (context, snap) {
           if (snap.hasError) {
             return Center(child: Text('Could not load: ${snap.error}'));
@@ -180,6 +288,7 @@ class HomeScreen extends StatelessWidget {
           final incoming = <_Row>[];
           final outgoing = <_Row>[];
           final friends = <_Row>[];
+          final pickable = <Friend>[];
           for (final doc in snap.data!.docs) {
             final d = doc.data();
             final members = List<String>.from(d['members'] as List);
@@ -193,6 +302,7 @@ class HomeScreen extends StatelessWidget {
             );
             if (d['status'] == 'accepted') {
               friends.add(row);
+              pickable.add(Friend(other, row.name, row.username));
             } else if (d['requestedBy'] == me) {
               outgoing.add(row);
             } else {
@@ -200,106 +310,214 @@ class HomeScreen extends StatelessWidget {
             }
           }
 
-          if (incoming.isEmpty && outgoing.isEmpty && friends.isEmpty) {
-            return Padding(
-              padding: const EdgeInsets.all(32),
-              child: Center(
-                child: Text(
-                  'No one yet.\n\nTap "Add person" and type a friend\'s '
-                  'username.\n\nYour username is @${profile['username']}',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    height: 1.4,
-                    color: AppColors.muted,
-                  ),
-                ),
-              ),
-            );
-          }
+          return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+            stream: _circleStream,
+            builder: (context, circSnap) {
+              final groups = <_Row>[];
+              for (final doc in circSnap.data?.docs ?? const []) {
+                final d = doc.data();
+                final members = List<String>.from(d['members'] as List);
+                groups.add(_Row(
+                  Backend.circleRoomId(doc.id),
+                  (d['name'] as String?) ?? 'Circle',
+                  '',
+                  circleDocId: doc.id,
+                  members: members,
+                ));
+              }
+              groups.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
-                child: Text(
-                  'You are ${profile['displayName']} (@${profile['username']})',
-                  style: const TextStyle(color: AppColors.muted),
+              final showPeople = _tab != 2;
+              final showGroups = _tab != 1;
+              final nothing = incoming.isEmpty &&
+                  outgoing.isEmpty &&
+                  friends.isEmpty &&
+                  groups.isEmpty;
+
+              return Scaffold(
+                backgroundColor: AppColors.cream,
+                floatingActionButton: FloatingActionButton.extended(
+                  backgroundColor: AppColors.orange,
+                  foregroundColor: Colors.white,
+                  onPressed: () => _addMenu(pickable),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add'),
                 ),
-              ),
-              if (incoming.isNotEmpty) _heading('Requests for you'),
-              for (final r in incoming)
-                _card(
-                  r,
-                  subtitle: r.username.isEmpty ? 'wants to connect' : '@${r.username} wants to connect',
-                  actions: [
-                    OutlinedButton(
-                      onPressed: () => Backend.remove(r.id),
-                      child: const Text('Decline'),
-                    ),
-                    FilledButton(
-                      style: FilledButton.styleFrom(backgroundColor: AppColors.green),
-                      onPressed: () => Backend.accept(r.id),
-                      child: const Text('Accept'),
-                    ),
-                  ],
-                ),
-              if (friends.isNotEmpty) _heading('Your people'),
-              for (final r in friends)
-                _card(
-                  r,
-                  onTap: () => _talk(context, r.id, r.name),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppColors.orange,
-                          minimumSize: const Size(44, 44),
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                body: nothing
+                    ? Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: Center(
+                          child: Text(
+                            'No one yet.\n\nTap "Add" and type a friend\'s '
+                            'username.\n\nYour username is @${profile['username']}',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              height: 1.4,
+                              color: AppColors.muted,
+                            ),
+                          ),
                         ),
-                        onPressed: () => _talk(context, r.id, r.name),
-                        child: const Icon(Icons.mic, size: 22),
-                      ),
-                      PopupMenuButton<String>(
-                        tooltip: 'More',
-                        icon: const Icon(Icons.more_vert, color: AppColors.muted),
-                        onSelected: (v) {
-                          if (v == 'nudge') _nudge(context, r.id, r.name);
-                          if (v == 'remove') {
-                            _confirmRemove(context, r.id, 'Remove ${r.name}?', 'Remove');
-                          }
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'nudge', child: Text('Send a quiet nudge')),
-                          PopupMenuItem(value: 'remove', child: Text('Remove')),
+                      )
+                    : ListView(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 100),
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(0, 0, 0, 8),
+                            child: Row(
+                              children: [
+                                _tabChip(0, 'All'),
+                                _tabChip(1, 'People'),
+                                _tabChip(2, 'Groups'),
+                              ],
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+                            child: Text(
+                              'You are ${profile['displayName']} (@${profile['username']})',
+                              style: const TextStyle(color: AppColors.muted),
+                            ),
+                          ),
+                          if (showPeople && incoming.isNotEmpty)
+                            _heading('Requests for you'),
+                          if (showPeople)
+                            for (final r in incoming)
+                              _card(
+                                r,
+                                subtitle: r.username.isEmpty
+                                    ? 'wants to connect'
+                                    : '@${r.username} wants to connect',
+                                actions: [
+                                  OutlinedButton(
+                                    onPressed: () => Backend.remove(r.id),
+                                    child: const Text('Decline'),
+                                  ),
+                                  FilledButton(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: AppColors.green,
+                                    ),
+                                    onPressed: () => Backend.accept(r.id),
+                                    child: const Text('Accept'),
+                                  ),
+                                ],
+                              ),
+                          if (showGroups && groups.isNotEmpty)
+                            _heading(_tab == 0 ? 'Circles' : 'Your circles'),
+                          if (showGroups)
+                            for (final r in groups)
+                              _card(
+                                r,
+                                group: true,
+                                subtitle: '${r.members!.length} members',
+                                onTap: () => _talkGroup(r.id, r.name),
+                                trailing: _micAndMenu(
+                                  onTalk: () => _talkGroup(r.id, r.name),
+                                  menu: PopupMenuButton<String>(
+                                    tooltip: 'More',
+                                    icon: const Icon(Icons.more_vert,
+                                        color: AppColors.muted),
+                                    onSelected: (v) {
+                                      if (v == 'leave') _leaveCircle(r);
+                                    },
+                                    itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                        value: 'leave',
+                                        child: Text('Leave circle'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          if (_tab == 2 && groups.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.all(24),
+                              child: Text(
+                                'No circles yet.\n\nTap "Add", then "New circle", '
+                                'to talk to several friends in one room.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: AppColors.muted, height: 1.4),
+                              ),
+                            ),
+                          if (showPeople && friends.isNotEmpty)
+                            _heading(_tab == 0 ? 'People' : 'Your people'),
+                          if (showPeople)
+                            for (final r in friends)
+                              _card(
+                                r,
+                                onTap: () => _talk(context, r.id, r.name),
+                                trailing: _micAndMenu(
+                                  onTalk: () => _talk(context, r.id, r.name),
+                                  menu: PopupMenuButton<String>(
+                                    tooltip: 'More',
+                                    icon: const Icon(Icons.more_vert,
+                                        color: AppColors.muted),
+                                    onSelected: (v) {
+                                      if (v == 'nudge') _nudge(context, r.id, r.name);
+                                      if (v == 'remove') {
+                                        _confirmRemove(
+                                          context,
+                                          r.id,
+                                          'Remove ${r.name}?',
+                                          'Remove',
+                                        );
+                                      }
+                                    },
+                                    itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                        value: 'nudge',
+                                        child: Text('Send a quiet nudge'),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'remove',
+                                        child: Text('Remove'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          if (showPeople && outgoing.isNotEmpty)
+                            _heading('Waiting for them to accept'),
+                          if (showPeople)
+                            for (final r in outgoing)
+                              _card(
+                                r,
+                                subtitle: 'Request sent',
+                                trailing: TextButton(
+                                  onPressed: () => _confirmRemove(
+                                    context,
+                                    r.id,
+                                    'Cancel the request to ${r.name}?',
+                                    'Cancel request',
+                                  ),
+                                  child: const Text('Cancel'),
+                                ),
+                              ),
                         ],
                       ),
-                    ],
-                  ),
-                ),
-              if (outgoing.isNotEmpty) _heading('Waiting for them to accept'),
-              for (final r in outgoing)
-                _card(
-                  r,
-                  subtitle: 'Request sent',
-                  trailing: TextButton(
-                    onPressed: () => _confirmRemove(
-                      context,
-                      r.id,
-                      'Cancel the request to ${r.name}?',
-                      'Cancel request',
-                    ),
-                    child: const Text('Cancel'),
-                  ),
-                ),
-            ],
+              );
+            },
           );
         },
       ),
     );
   }
+
+  Widget _micAndMenu({required VoidCallback onTalk, required Widget menu}) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.orange,
+              minimumSize: const Size(44, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+            ),
+            onPressed: onTalk,
+            child: const Icon(Icons.mic, size: 22),
+          ),
+          menu,
+        ],
+      );
 
   Widget _heading(String text) => Padding(
         padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
@@ -319,6 +537,7 @@ class HomeScreen extends StatelessWidget {
     VoidCallback? onTap,
     String? subtitle,
     List<Widget>? actions,
+    bool group = false,
   }) {
     final sub = subtitle ?? (r.username.isEmpty ? null : '@${r.username}');
     return Card(
@@ -337,8 +556,10 @@ class HomeScreen extends StatelessWidget {
                 children: [
                   CircleAvatar(
                     radius: 24,
-                    backgroundColor: AppColors.green,
-                    child: Text(
+                    backgroundColor: group ? const Color(0xFF3D4F8F) : AppColors.green,
+                    child: group
+                        ? const Icon(Icons.groups_2_outlined, color: Colors.white)
+                        : Text(
                       r.name.isEmpty ? '?' : r.name.substring(0, 1).toUpperCase(),
                       style: const TextStyle(
                         color: Colors.white,
@@ -391,9 +612,11 @@ class HomeScreen extends StatelessWidget {
 }
 
 class _Row {
-  _Row(this.id, this.name, this.username);
+  _Row(this.id, this.name, this.username, {this.circleDocId, this.members});
 
   final String id;
   final String name;
   final String username;
+  final String? circleDocId;
+  final List<String>? members;
 }

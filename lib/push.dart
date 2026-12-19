@@ -130,7 +130,7 @@ class Push {
       await FlutterCallkitIncoming.endAllCalls();
     } else if (event.event == Event.actionCallDecline) {
       final id = extra['connectionId']?.toString() ?? '';
-      if (id.isNotEmpty) Backend.ring(id, 'decline');
+      if (id.isNotEmpty && !Backend.isCircleRoom(id)) Backend.ring(id, 'decline');
     }
   }
 

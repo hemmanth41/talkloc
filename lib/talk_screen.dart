@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -11,6 +12,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'backend.dart';
+import 'privacy.dart';
 import 'push.dart';
 import 'theme.dart';
 
@@ -79,7 +81,11 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   bool _answered = false;
   String? _declinedText;
   StreamSubscription<String>? _declineSub;
-  bool _shareLoc = true;
+  late bool _shareLoc;
+  late final bool _isGroup;
+  String _groupName = '';
+  int _groupTotal = 0;
+  DateTime? _shareStartedAt;
   bool _handsFree = false;
   DateTime _lastVoiceAt = DateTime.now();
   DateTime _downAt = DateTime.now();
@@ -107,6 +113,11 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final rid = widget.connectionId;
+    _isGroup = rid != null && Backend.isCircleRoom(rid);
+    _groupName = widget.partnerLabel ?? 'Circle';
+    _shareLoc = Privacy.canShare(rid);
+    if (_isGroup) _loadGroup(rid!);
     _wireRoom();
     _native.setMethodCallHandler((call) async {
       if (call.method == 'toggleTalk' && !_handsFree) await _talk(!_talking);
@@ -125,6 +136,21 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
+  }
+
+  Future<void> _loadGroup(String roomId) async {
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('circles')
+          .doc(roomId.substring(2))
+          .get();
+      final d = snap.data();
+      if (d != null) {
+        _groupName = (d['name'] as String?) ?? _groupName;
+        _groupTotal = (d['members'] as List).length;
+        _refresh();
+      }
+    } catch (_) {}
   }
 
   @override
@@ -184,7 +210,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   // ---------------------------------------------------------------- start
 
   String _waitingText() {
-    final who = widget.partnerLabel ?? 'your friend';
+    final who = _isGroup ? 'the circle' : (widget.partnerLabel ?? 'your friend');
     if (_declinedText != null) return _declinedText!;
     final started = _ringStartedAt;
     if (started == null) return 'Waiting for $who';
@@ -498,6 +524,16 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       _rebuildAndConnect();
     }
     _autoFit();
+    if (_shareLoc && !Privacy.canShare(widget.connectionId)) {
+      _note('Sharing stopped by your privacy settings');
+      _setShare(false);
+    } else if (_shareLoc &&
+        Privacy.autoStop &&
+        _shareStartedAt != null &&
+        DateTime.now().difference(_shareStartedAt!).inHours >= 8) {
+      _note('Sharing stopped after 8 hours');
+      _setShare(false);
+    }
     final last = _lastFixAt;
     if (_sharingLocation &&
         last != null &&
@@ -575,6 +611,8 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
   Future<void> _setShare(bool on) async {
     _shareLoc = on;
     if (on) {
+      await Privacy.enableFor(widget.connectionId);
+      _shareStartedAt = null;
       await _startLocation();
     } else {
       await _posSub?.cancel();
@@ -625,10 +663,17 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       return;
     }
     await _posSub?.cancel();
+    final mode = Privacy.accuracy;
     final settings = AndroidSettings(
-      accuracy: LocationAccuracy.best,
+      accuracy: mode == Accuracy.precise
+          ? LocationAccuracy.best
+          : (mode == Accuracy.balanced
+              ? LocationAccuracy.high
+              : LocationAccuracy.medium),
       distanceFilter: 0,
-      intervalDuration: const Duration(seconds: 4),
+      intervalDuration: Duration(
+        seconds: mode == Accuracy.precise ? 4 : (mode == Accuracy.balanced ? 5 : 15),
+      ),
       foregroundNotificationConfig: const ForegroundNotificationConfig(
         notificationTitle: 'PinTalk is sharing your location',
         notificationText: 'Open the app to stop sharing.',
@@ -645,10 +690,16 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       },
     );
     _sharingLocation = true;
-    _note('Location sharing started');
-    // Send a position every 5 s even when standing still.
+    _shareStartedAt ??= DateTime.now();
+    _note('Location sharing started (${mode.name})');
+    // Send a position even when standing still (less often when saving battery).
     _beat?.cancel();
-    _beat = Timer.periodic(const Duration(seconds: 5), (_) => _sendFix());
+    _beat = Timer.periodic(
+      Duration(
+        seconds: mode == Accuracy.precise ? 5 : (mode == Accuracy.balanced ? 8 : 20),
+      ),
+      (_) => _sendFix(),
+    );
     _refresh();
   }
 
@@ -835,6 +886,79 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       b.writeln(line);
     }
     return b.toString();
+  }
+
+  String _nearestText(Fix? me) {
+    if (me == null || _others.isEmpty) return '-';
+    var best = double.infinity;
+    for (final f in _others.values) {
+      final d = Geolocator.distanceBetween(me.lat, me.lng, f.lat, f.lng);
+      if (d < best) best = d;
+    }
+    return _distanceText(best);
+  }
+
+  void _showMembers() {
+    final me = _me;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.cream,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                _groupTotal > 0
+                    ? 'Live members \u00b7 ${_room.remoteParticipants.length + 1} of $_groupTotal'
+                    : 'Live members',
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              if (_room.remoteParticipants.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Text('No one else is here yet.',
+                      style: TextStyle(color: AppColors.muted)),
+                ),
+              for (final p in _room.remoteParticipants.values)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: CircleAvatar(
+                    backgroundColor: AppColors.green,
+                    child: Text(
+                      _initials(p.name.isNotEmpty ? p.name : p.identity),
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                  ),
+                  title: Text(p.name.isNotEmpty ? p.name : p.identity,
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text(
+                    p.isSpeaking
+                        ? 'Talking'
+                        : (_others.containsKey(p.identity)
+                            ? 'Sharing location'
+                            : 'Location hidden'),
+                  ),
+                  trailing: (me != null && _others[p.identity] != null)
+                      ? Text(
+                          _distanceText(Geolocator.distanceBetween(
+                            me.lat,
+                            me.lng,
+                            _others[p.identity]!.lat,
+                            _others[p.identity]!.lng,
+                          )),
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        )
+                      : null,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _showDiagnostics() {
@@ -1069,21 +1193,38 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
       }
     }
 
-    final partnerName =
-        otherId == null ? _waitingText() : _nameOf(otherId);
-    final partnerSpeaking =
-        _room.remoteParticipants.values.any((p) => p.isSpeaking);
+    final liveCount = _room.remoteParticipants.length + 1;
+    final partnerName = _isGroup
+        ? (_groupTotal > 0
+            ? '$_groupName \u00b7 $liveCount of $_groupTotal live'
+            : (_room.remoteParticipants.isEmpty
+                ? '$_groupName \u00b7 ${_waitingText()}'
+                : '$_groupName \u00b7 $liveCount live'))
+        : (otherId == null ? _waitingText() : _nameOf(otherId));
+    RemoteParticipant? speaker;
+    for (final p in _room.remoteParticipants.values) {
+      if (p.isSpeaking) {
+        speaker = p;
+        break;
+      }
+    }
+    final partnerSpeaking = speaker != null;
+    final speakerName = speaker == null
+        ? ''
+        : (speaker.name.isNotEmpty ? speaker.name : speaker.identity);
 
     var statusLine = _status;
     if (_room.connectionState == ConnectionState.connected && other == null) {
       statusLine = _sharingLocation
-          ? 'Connected. Waiting for your partner to share.'
+          ? (_isGroup
+              ? 'Connected. Waiting for the others to share.'
+              : 'Connected. Waiting for your partner to share.')
           : 'Connected. Location sharing is off.';
     } else if (other != null) {
       statusLine = 'Connected';
     }
-    if (_talking) statusLine = 'You are talking';
-    if (partnerSpeaking) statusLine = '$partnerName is talking...';
+    if (_talking) statusLine = _isGroup ? 'You are talking to everyone' : 'You are talking';
+    if (partnerSpeaking) statusLine = '$speakerName is talking...';
 
     final gpsLine = me == null
         ? (_sharingLocation ? 'Finding your GPS...' : '')
@@ -1245,6 +1386,10 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
+                  if (_isGroup) ...[
+                    const SizedBox(width: 8),
+                    _circleButton(Icons.groups_2_outlined, 'Members', _showMembers),
+                  ],
                   const SizedBox(width: 8),
                   _circleButton(
                     Icons.bug_report_outlined,
@@ -1252,7 +1397,7 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
                     _showDiagnostics,
                   ),
                   const SizedBox(width: 8),
-                  _circleButton(Icons.center_focus_strong, 'Show both', () {
+                  _circleButton(Icons.center_focus_strong, _isGroup ? 'Show everyone' : 'Show both', () {
                     _follow = true;
                     _fitNow();
                     _refresh();
@@ -1317,15 +1462,26 @@ class _TalkScreenState extends State<TalkScreen> with WidgetsBindingObserver {
                       ),
                     ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      _tile('Distance', distance),
-                      const SizedBox(width: 8),
-                      _tile('Direction', direction),
-                      const SizedBox(width: 8),
-                      _tile('Updated', updated),
-                    ],
-                  ),
+                  if (_isGroup)
+                    Row(
+                      children: [
+                        _tile('In room', '$liveCount'),
+                        const SizedBox(width: 8),
+                        _tile('Nearest', _nearestText(me)),
+                        const SizedBox(width: 8),
+                        _tile('Sharing', '${_others.length}'),
+                      ],
+                    )
+                  else
+                    Row(
+                      children: [
+                        _tile('Distance', distance),
+                        const SizedBox(width: 8),
+                        _tile('Direction', direction),
+                        const SizedBox(width: 8),
+                        _tile('Updated', updated),
+                      ],
+                    ),
                   const SizedBox(height: 20),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,

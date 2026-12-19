@@ -171,5 +171,46 @@ class Backend {
     }
   }
 
+  // ---------------------------------------------------------------- circles
+
+  /// Room id for a circle. Two-person rooms use the connection id instead.
+  static String circleRoomId(String circleDocId) => 'c_$circleDocId';
+  static bool isCircleRoom(String roomId) => roomId.startsWith('c_');
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> myCircles() => _db
+      .collection('circles')
+      .where('members', arrayContains: uid)
+      .snapshots();
+
+  /// Creates a circle from people you are connected with. Returns an error
+  /// message, or null on success.
+  static Future<String?> createCircle(String name, List<String> memberUids) async {
+    try {
+      await FirebaseFunctions.instanceFor(region: 'asia-south1')
+          .httpsCallable('createCircle')
+          .call<Map<Object?, Object?>>(<String, dynamic>{
+        'name': name,
+        'members': memberUids,
+      });
+      return null;
+    } on FirebaseFunctionsException catch (e) {
+      return e.message ?? 'Could not create the circle (${e.code}).';
+    } catch (e) {
+      return 'Could not create the circle: $e';
+    }
+  }
+
+  /// Leaves a circle. The last person to leave deletes it.
+  static Future<void> leaveCircle(String circleDocId, List<String> members) async {
+    final ref = _db.collection('circles').doc(circleDocId);
+    if (members.length <= 1) {
+      await ref.delete();
+    } else {
+      await ref.update(<String, dynamic>{
+        'members': FieldValue.arrayRemove(<String>[uid]),
+      });
+    }
+  }
+
   static Future<void> signOut() => _auth.signOut();
 }
